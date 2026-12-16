@@ -385,15 +385,6 @@ class Coin (Crypto):
             json_address = json.loads(result_array[0].to_json())
             account_token_address = json_address["pubkey"]
         return account_token_address
-
-    def create_associated_token_account(self, owner_address) -> str:
-        """Create associated token account for owner address"""
-        owner_key = Pubkey.from_string(owner_address)
-        token_pub_key = Pubkey.from_string(get_token_address(self.symbol))
-        fee_payer = Keypair.from_seed(self.get_secret_from_address(self.get_fee_deposit_account_address())[:32])
-        token_inst = Token(self.priority_client, token_pub_key, token_pub_key, fee_payer)
-        new_address = token_inst.create_associated_token_account(owner_key, token_program_id = self.token_program_id)
-        return new_address
         
     def get_account_token_balance(self, owner_address) -> Decimal:
         """Return obj token balance by owner public address in UI form (e.g. 0.342 USDC)"""
