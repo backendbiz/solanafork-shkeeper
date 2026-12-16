@@ -8,15 +8,13 @@ def _env(name, default):
 
 
 config = {
+    # FULLNODE_URL: steady reads only - block scanner + admin dashboard (/balance, /fee-deposit-account, /metrics).
+    # PRIORITY_FULLNODE_URL: everything else (payouts, drains, balance refreshes, tx lookups); defaults to FULLNODE_URL.
     'FULLNODE_URL': _env('FULLNODE_URL', 'http://solana:8545'),
     'FULLNODE_TIMEOUT': int(os.environ.get('FULLNODE_TIMEOUT', '60')),
     'SKIP_ATA_CREATION_TX_CONFIRMATION': os.environ.get('SKIP_ATA_CREATION_TX_CONFIRMATION', 'False').lower() in ['true', '1', 't'],
     'PRIORITY_FULLNODE_URL': _env('PRIORITY_FULLNODE_URL', _env('FULLNODE_URL', 'http://solana:8545')),
     'PRIORITY_FULLNODE_TIMEOUT': int(os.environ.get('PRIORITY_FULLNODE_TIMEOUT', '60')),
-    # Steady, low-volume reads: block scanner + admin dashboard (/balance, /fee-deposit-account, /status, /metrics).
-    # Kept apart from FULLNODE_URL/PRIORITY_FULLNODE_URL so bursty tasks can't rate-limit the scanner.
-    'SCANNER_FULLNODE_URL': _env('SCANNER_FULLNODE_URL', _env('FULLNODE_URL', 'http://solana:8545')),
-    'SCANNER_FULLNODE_TIMEOUT': int(_env('SCANNER_FULLNODE_TIMEOUT', _env('FULLNODE_TIMEOUT', '60'))),
     'CHECK_NEW_BLOCK_EVERY_SECONDS': int(os.environ.get('CHECK_NEW_BLOCK_EVERY_SECONDS', 2)),
     # After a scanner RPC connection error (connect/TLS/timeout/429/5xx), send one probe request at a time,
     # waiting MIN seconds and doubling up to MAX, until it answers; then resume the failed chunk.
