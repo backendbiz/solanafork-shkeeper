@@ -22,6 +22,10 @@ from spl.token.instructions import TransferParams as spl_token_TransferParams
 from solders.signature import Signature
 from solders.transaction import VersionedTransaction
 from solders.compute_budget import set_compute_unit_price, set_compute_unit_limit
+from solders.rpc.requests import GetBlock
+from solders.rpc.config import RpcBlockConfig
+from solders.rpc.responses import GetBlockResp
+from solders.transaction_status import TransactionDetails, UiTransactionEncoding
 
 from .crypto import Crypto
 from .pyusd_transfer_params import PYUSDTransferParams
@@ -101,6 +105,25 @@ class Coin (Crypto):
     def get_block(self, slot, encoding='json', max_supported_transaction_version=1):
         data = self.client.get_block(int(slot), encoding, max_supported_transaction_version).value
         return data
+
+    def get_block_for_scan(self, slot, max_supported_transaction_version=1):
+        """Fetch only what the block scanner needs.
+
+        transactionDetails="accounts" returns per tx: signatures, the full
+        account list (including address-lookup-table accounts), pre/post SOL
+        balances and pre/post token balances. rewards=False drops block-level
+        rewards, which nothing in this service uses and whose new rewardType
+        values (e.g. "VATDebit") solders cannot parse.
+        """
+        block_config = RpcBlockConfig(
+            encoding=UiTransactionEncoding.Json,
+            transaction_details=TransactionDetails.Accounts,
+            rewards=False,
+            max_supported_transaction_version=max_supported_transaction_version,
+        )
+        return self.client._provider.make_request(
+            GetBlock(slot=int(slot), config=block_config), GetBlockResp
+        ).value
 
     def get_blocks(self, start_slot, end_slot):
         data = self.client.get_blocks(int(start_slot), int(end_slot))

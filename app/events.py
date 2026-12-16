@@ -29,10 +29,12 @@ def log_loop(last_checked_block, check_interval):
             logger.exception(f'Last checked block {last_checked_block} is bigger than last block {last_block} in blockchain')
         elif len(blocks_list) > int(config['EVENTS_MIN_DIFF_TO_RUN_PARALLEL']):
             def check_in_parallel(block):
-                buf = coin.get_block(block)
+                buf = coin.get_block_for_scan(block)
                 for transaction in buf.transactions:
                     symbols = []
-                    for address in transaction.transaction.message.account_keys:
+                    # Full account list (static + lookup-table accounts), aligned with pre/postBalances
+                    account_keys = [key.pubkey for key in transaction.transaction.account_keys]
+                    for address in account_keys:
                         if str(address) in our_addresses:
                             logger.warning("Found related transaction")
                             transaction_json = json.loads(transaction.to_json())
@@ -43,8 +45,8 @@ def log_loop(last_checked_block, check_interval):
                             diff_balances = []
                             for i in range(len(pre_coin_balances)):
                                 diff_balances.append(int(post_coin_balances[i]) - int(pre_coin_balances[i]))
-                            for i in range(len(transaction.transaction.message.account_keys)):
-                                if address == transaction.transaction.message.account_keys[i]:
+                            for i in range(len(account_keys)):
+                                if address == account_keys[i]:
                                     logger.warning(f"Address {address} in address_keys")
                                     if diff_balances[i] > 0 or diff_balances[i] < 0:
                                         logger.warning(f"Balance difference is not zero: {diff_balances[i]} notify")
