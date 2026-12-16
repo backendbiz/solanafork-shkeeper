@@ -77,6 +77,8 @@ class Coin (Crypto):
         self.fullnode = config["FULLNODE_URL"]
         self.client = Client(config['FULLNODE_URL'], timeout = float(config['FULLNODE_TIMEOUT']))
         self.priority_client = Client(config['PRIORITY_FULLNODE_URL'], timeout = float(config['PRIORITY_FULLNODE_TIMEOUT']))
+        # Block scanner + admin dashboard reads only (see SCANNER_FULLNODE_URL in config)
+        self.scanner_client = Client(config['SCANNER_FULLNODE_URL'], timeout = float(config['SCANNER_FULLNODE_TIMEOUT']))
         if symbol in config["TOKENS"][config["CURRENT_SOL_NETWORK"]]:
             self.token_address = config["TOKENS"][config["CURRENT_SOL_NETWORK"]][symbol]["token_address"]
         # PYUSD needs mint address, decimals and TOKEN_2022_PROGRAM_ID instead of TOKEN_PROGRAM_ID 
@@ -102,6 +104,10 @@ class Coin (Crypto):
     def get_slot(self):
         return int(self.client.get_slot().value)
 
+    def get_scanner_slot(self):
+        """Current slot from the scanner/dashboard fullnode"""
+        return int(self.scanner_client.get_slot().value)
+
     def get_block(self, slot, encoding='json', max_supported_transaction_version=1):
         data = self.client.get_block(int(slot), encoding, max_supported_transaction_version).value
         return data
@@ -121,12 +127,12 @@ class Coin (Crypto):
             rewards=False,
             max_supported_transaction_version=max_supported_transaction_version,
         )
-        return self.client._provider.make_request(
+        return self.scanner_client._provider.make_request(
             GetBlock(slot=int(slot), config=block_config), GetBlockResp
         ).value
 
     def get_blocks(self, start_slot, end_slot):
-        data = self.client.get_blocks(int(start_slot), int(end_slot))
+        data = self.scanner_client.get_blocks(int(start_slot), int(end_slot))
         if not isinstance(data, solders.rpc.errors.InvalidParamsMessage):
             return data.value
         else:
@@ -134,7 +140,7 @@ class Coin (Crypto):
 
 
     def get_block_time(self, block_number):
-        return int(self.client.get_block_time(int(block_number)).value)
+        return int(self.scanner_client.get_block_time(int(block_number)).value)
 
     def get_signatures_for_address(self, pub_address, before=None, until=None, limit=None, commitment=None):
         return self.client.get_signatures_for_address(Pubkey.from_string(pub_address), before, until, limit, commitment)
@@ -321,6 +327,21 @@ class Coin (Crypto):
     def get_fee_deposit_token_balance(self) -> Decimal:
         address = self.get_fee_deposit_account_address()
         return self.get_account_token_balance_priority(address)
+
+    # Dashboard reads (/balance, /fee-deposit-account) go through scanner_client.
+    # Payout/drain code keeps using the *_priority methods above.
+    def get_fee_deposit_coin_balance_dashboard(self) -> Decimal:
+        address = self.get_fee_deposit_account_address()
+        return to_sol(Decimal(self.scanner_client.get_balance(Pubkey.from_string(address)).value))
+
+    def get_fee_deposit_token_balance_dashboard(self) -> Decimal:
+        owner_pub_key = Pubkey.from_string(self.get_fee_deposit_account_address())
+        account_opts = TokenAccountOpts(mint=Pubkey.from_string(get_token_address(self.symbol)))
+        result_array = self.scanner_client.get_token_accounts_by_owner_json_parsed(owner_pub_key, account_opts).value
+        if len(result_array) == 0:
+            return Decimal(0)
+        token_amount = json.loads(result_array[0].to_json())["account"]["data"]["parsed"]["info"]["tokenAmount"]
+        return Decimal(Decimal(int(token_amount["amount"])) / 10 ** int(token_amount["decimals"]))
 
     def to_ui_amount(self, amount) -> Decimal:
         "Return UI amount of tokens (e.g. 0.451) from the smalest token part"

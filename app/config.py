@@ -1,12 +1,22 @@
 import os
 from decimal import Decimal
 
+
+def _env(name, default):
+    """Like os.environ.get, but an empty value (e.g. VAR= in compose/Helm) also falls back to default."""
+    return os.environ.get(name) or default
+
+
 config = {
-    'FULLNODE_URL': os.environ.get('FULLNODE_URL', 'http://solana:8545'),
+    'FULLNODE_URL': _env('FULLNODE_URL', 'http://solana:8545'),
     'FULLNODE_TIMEOUT': int(os.environ.get('FULLNODE_TIMEOUT', '60')),
     'SKIP_ATA_CREATION_TX_CONFIRMATION': os.environ.get('SKIP_ATA_CREATION_TX_CONFIRMATION', 'False').lower() in ['true', '1', 't'],
-    'PRIORITY_FULLNODE_URL': os.environ.get('PRIORITY_FULLNODE_URL', os.environ.get('FULLNODE_URL', 'http://solana:8545')),
+    'PRIORITY_FULLNODE_URL': _env('PRIORITY_FULLNODE_URL', _env('FULLNODE_URL', 'http://solana:8545')),
     'PRIORITY_FULLNODE_TIMEOUT': int(os.environ.get('PRIORITY_FULLNODE_TIMEOUT', '60')),
+    # Steady, low-volume reads: block scanner + admin dashboard (/balance, /fee-deposit-account, /status, /metrics).
+    # Kept apart from FULLNODE_URL/PRIORITY_FULLNODE_URL so bursty tasks can't rate-limit the scanner.
+    'SCANNER_FULLNODE_URL': _env('SCANNER_FULLNODE_URL', _env('FULLNODE_URL', 'http://solana:8545')),
+    'SCANNER_FULLNODE_TIMEOUT': int(_env('SCANNER_FULLNODE_TIMEOUT', _env('FULLNODE_TIMEOUT', '60'))),
     'CHECK_NEW_BLOCK_EVERY_SECONDS': int(os.environ.get('CHECK_NEW_BLOCK_EVERY_SECONDS', 2)),
     'EVENTS_MAX_THREADS_NUMBER': int(os.environ.get('EVENTS_MAX_THREADS_NUMBER', 10)),
     'EVENTS_MIN_DIFF_TO_RUN_PARALLEL': int(os.environ.get('EVENTS_MIN_DIFF_TO_RUN_PARALLEL', 30)), #min difference between last checked block and last block

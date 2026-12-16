@@ -17,7 +17,7 @@ prometheus_client.REGISTRY.unregister(prometheus_client.PROCESS_COLLECTOR)
 def get_all_metrics():
     try:
         inst = Coin("SOL")
-        last_slot = inst.get_slot()
+        last_slot = inst.get_scanner_slot()
     except Exception as e:
         return {'solana_fullnode_status': 0}
     if last_slot:

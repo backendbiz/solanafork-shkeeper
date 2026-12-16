@@ -25,9 +25,9 @@ def get_balance():
     inst = Coin(crypto_str)
 
     if crypto_str == "SOL":
-        balance = inst.get_fee_deposit_coin_balance()
+        balance = inst.get_fee_deposit_coin_balance_dashboard()
     elif crypto_str in config['TOKENS'][config["CURRENT_SOL_NETWORK"]]:
-        balance = inst.get_fee_deposit_token_balance()
+        balance = inst.get_fee_deposit_token_balance_dashboard()
     else:
         return {'status': 'error', 'msg': 'token is not defined in config'}
     return {'status': 'success', 'balance': balance}
@@ -61,7 +61,7 @@ def dump():
 def get_fee_deposit_account():
     coin_instance = Coin(g.symbol)
     return {'account': coin_instance.get_fee_deposit_account_address(), 
-            'balance': coin_instance.get_fee_deposit_coin_balance()}
+            'balance': coin_instance.get_fee_deposit_coin_balance_dashboard()}
  
 
 @api.post('/get_all_addresses')

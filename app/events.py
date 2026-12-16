@@ -17,7 +17,7 @@ def log_loop(last_checked_block, check_interval):
     coin = Coin("SOL")
 
     while True:       
-        last_block = coin.get_slot()
+        last_block = coin.get_scanner_slot()
         if last_checked_block == '' or last_checked_block is None:
             last_checked_block = last_block	
         # avoid too big block range
@@ -115,7 +115,7 @@ def events_listener():
         logger.warning("Changing last_block to a last block on a fullnode, because cannot get it in DB")
         with app.app_context():
             db.session.add(Settings(name = "last_block", 
-                                    value = coin_inst.get_slot()))
+                                    value = coin_inst.get_scanner_slot()))
             db.session.commit()
             db.session.close() 
             db.session.remove()

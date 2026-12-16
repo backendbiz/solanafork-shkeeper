@@ -8,6 +8,7 @@
 x-common-env: &common-env
   FULLNODE_URL: ${FULLNODE_URL:-https://api.devnet.solana.com}
   PRIORITY_FULLNODE_URL: ${PRIORITY_FULLNODE_URL:-}
+  SCANNER_FULLNODE_URL: ${SCANNER_FULLNODE_URL:-}
   CURRENT_SOL_NETWORK: ${CURRENT_SOL_NETWORK:-devnet}
   SOL_USERNAME: shkeeper
   SOL_PASSWORD: shkeeper
