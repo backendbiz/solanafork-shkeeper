@@ -1,0 +1,66 @@
+# Local dev stack mirroring the Helm deployment (vsys-host/helm-charts:
+# templates/deployments/solana-shkeeper.yaml): app + tasks containers from the
+# same image, a redis sidecar, and mariadb.
+#
+#   cp .env.example .env    # set FULLNODE_URL
+#   docker compose up --build
+
+x-common-env: &common-env
+  FULLNODE_URL: ${FULLNODE_URL:-https://api.devnet.solana.com}
+  PRIORITY_FULLNODE_URL: ${PRIORITY_FULLNODE_URL:-}
+  CURRENT_SOL_NETWORK: ${CURRENT_SOL_NETWORK:-devnet}
+  SOL_USERNAME: shkeeper
+  SOL_PASSWORD: shkeeper
+  SHKEEPER_BACKEND_KEY: shkeeper
+  SHKEEPER_HOST: ${SHKEEPER_HOST:-host.docker.internal:5000}
+  REDIS_HOST: redis
+  SQLALCHEMY_DATABASE_URI: mariadb+pymysql://root:shkeeper@mariadb/solana-shkeeper?charset=utf8mb4
+  # Fresh DB has no last_block row; let the scanner start from the current slot.
+  LAST_BLOCK_LOCKED: "false"
+  LOGGING_LEVEL: ${LOGGING_LEVEL:-INFO}
+  EVENTS_MAX_THREADS_NUMBER: ${EVENTS_MAX_THREADS_NUMBER:-10}
+
+services:
+  app:
+    build: .
+    command: ["gunicorn", "--access-logfile=-", "--workers=1", "--threads=16",
+              "--timeout=600", "--bind=0.0.0.0:6000", "run:server"]
+    environment:
+      <<: *common-env
+    ports:
+      - "127.0.0.1:6000:6000"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  tasks:
+    build: .
+    command: ["celery", "-A", "celery_worker.celery", "worker", "--loglevel=info", "-B"]
+    environment:
+      <<: *common-env
+      C_FORCE_ROOT: "1"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  redis:
+    image: redis:7
+
+  mariadb:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: shkeeper
+      MARIADB_DATABASE: solana-shkeeper
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  mariadb-data:
