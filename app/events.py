@@ -179,21 +179,40 @@ def _describe(exc):
     return f"{type(root).__name__}: {str(root)[:200]}"
 
 
+def _retry_after_seconds(exc):
+    """Seconds from a 429/503 Retry-After header, if the provider sent one."""
+    for e in _exception_chain(exc):
+        if isinstance(e, httpx.HTTPStatusError):
+            try:
+                return float(e.response.headers.get('Retry-After'))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 def _wait_for_rpc_recovery(coin, exc):
-    """Send one request every RPC_RECOVERY_PROBE_SECONDS until the scanner RPC answers again.
+    """Probe the scanner RPC with one request at a time, backing off exponentially
+    (RPC_RECOVERY_PROBE_MIN_SECONDS doubling up to RPC_RECOVERY_PROBE_MAX_SECONDS),
+    until it answers again. A provider Retry-After header is honoured (up to the max).
 
     Probes with the block that failed (if known) so recovery means the failing request works,
     not just that the node is reachable. Returns when the probe succeeds or hits a
     non-connection error (the main loop then handles that as usual)."""
-    interval = config['RPC_RECOVERY_PROBE_SECONDS']
+    min_delay = config['RPC_RECOVERY_PROBE_MIN_SECONDS']
+    max_delay = config['RPC_RECOVERY_PROBE_MAX_SECONDS']
     slot = getattr(exc, 'scanner_slot', None)
     target = f"getBlock({slot})" if slot is not None else "getSlot"
-    logger.warning(f"Scanner RPC connection problem ({_describe(exc)}). "
-                   f"Scanner halted on current chunk; probing with 1 {target} request every {interval}s.")
+    logger.warning(f"Scanner RPC connection problem ({_describe(exc)}). Scanner halted on current chunk; "
+                   f"probing with 1 {target} request, backoff {min_delay:g}s -> {max_delay:g}s.")
     started = time.time()
+    last_report = started
     probes = 0
+    delay = min_delay
+    last_exc = exc
     while True:
-        time.sleep(interval)
+        retry_after = _retry_after_seconds(last_exc)
+        wait = min(max(delay, retry_after or 0), max_delay)
+        time.sleep(wait)
         probes += 1
         try:
             if slot is not None:
@@ -205,9 +224,12 @@ def _wait_for_rpc_recovery(coin, exc):
                 logger.warning(f"Recovery probe got a non-connection error ({_describe(probe_exc)}); "
                                f"handing back to the main loop.")
                 return
-            if probes % 20 == 0:
+            last_exc = probe_exc
+            delay = min(delay * 2, max_delay)
+            if time.time() - last_report >= 60:
+                last_report = time.time()
                 logger.warning(f"Scanner RPC still unavailable after {time.time() - started:.0f}s "
-                               f"({probes} probes): {_describe(probe_exc)}")
+                               f"({probes} probes, next in {delay:g}s): {_describe(probe_exc)}")
             continue
         logger.warning(f"Scanner RPC recovered after {time.time() - started:.1f}s ({probes} probes); "
                        f"resuming from the failed chunk.")
