@@ -18,6 +18,9 @@ config = {
     'SCANNER_FULLNODE_URL': _env('SCANNER_FULLNODE_URL', _env('FULLNODE_URL', 'http://solana:8545')),
     'SCANNER_FULLNODE_TIMEOUT': int(_env('SCANNER_FULLNODE_TIMEOUT', _env('FULLNODE_TIMEOUT', '60'))),
     'CHECK_NEW_BLOCK_EVERY_SECONDS': int(os.environ.get('CHECK_NEW_BLOCK_EVERY_SECONDS', 2)),
+    # After a scanner RPC connection error (connect/TLS/timeout/429/5xx), send one probe request this often
+    # until it answers, then resume the failed chunk. Data errors still wait 60s.
+    'RPC_RECOVERY_PROBE_SECONDS': float(_env('RPC_RECOVERY_PROBE_SECONDS', '3')),
     'EVENTS_MAX_THREADS_NUMBER': int(os.environ.get('EVENTS_MAX_THREADS_NUMBER', 10)),
     'EVENTS_MIN_DIFF_TO_RUN_PARALLEL': int(os.environ.get('EVENTS_MIN_DIFF_TO_RUN_PARALLEL', 30)), #min difference between last checked block and last block
     'CURRENT_SOL_NETWORK': os.environ.get('CURRENT_SOL_NETWORK','devnet'),

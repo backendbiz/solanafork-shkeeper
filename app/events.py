@@ -2,6 +2,8 @@ from concurrent.futures import ThreadPoolExecutor
 import time
 import json
 
+import httpx
+
 from .models import Settings, db
 from .config import config
 from .logging import logger
@@ -29,7 +31,11 @@ def log_loop(last_checked_block, check_interval):
             logger.exception(f'Last checked block {last_checked_block} is bigger than last block {last_block} in blockchain')
         elif len(blocks_list) > int(config['EVENTS_MIN_DIFF_TO_RUN_PARALLEL']):
             def check_in_parallel(block):
-                buf = coin.get_block_for_scan(block)
+                try:
+                    buf = coin.get_block_for_scan(block)
+                except Exception as e:
+                    _tag_failed_slot(e, block)
+                    raise
                 for transaction in buf.transactions:
                     symbols = []
                     # Full account list (static + lookup-table accounts), aligned with pre/postBalances
@@ -127,9 +133,84 @@ def events_listener():
             last_checked_block = int(pd.value)
             log_loop(last_checked_block, int(config["CHECK_NEW_BLOCK_EVERY_SECONDS"]))
         except BaseException as e:
-            sleep_sec = 60
-            logger.exception(f"Exception in main block scanner loop: {e}")
-            logger.warning(f"Waiting {sleep_sec} seconds before retry.")           
-            time.sleep(sleep_sec)
+            if _is_connection_error(e):
+                # Provider/network problem: retrying helps once the RPC is back. Probe cheaply and
+                # resume as soon as it answers. The failed chunk is retried, never skipped.
+                _wait_for_rpc_recovery(coin_inst, e)
+            else:
+                # Data/unexpected error (e.g. solders.SerdeJSONError): the same block fails the same
+                # way every time, so don't hammer the RPC. Halt on this chunk and retry slowly.
+                sleep_sec = 60
+                logger.exception(f"Exception in main block scanner loop: {e}")
+                logger.warning(f"Waiting {sleep_sec} seconds before retry.")
+                time.sleep(sleep_sec)
+
+
+def _tag_failed_slot(exc, slot):
+    """Remember which slot failed so the recovery probe can re-request exactly that block."""
+    try:
+        exc.scanner_slot = slot
+    except Exception:
+        pass  # some extension-module exceptions don't accept attributes
+
+
+def _exception_chain(exc):
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
+def _is_connection_error(exc):
+    """True for failures that are about reaching the RPC, not about the data it returned:
+    connect/TLS/read errors and timeouts, HTTP 429 (rate limit) and HTTP 5xx."""
+    for e in _exception_chain(exc):
+        if isinstance(e, httpx.TransportError):
+            return True
+        if isinstance(e, httpx.HTTPStatusError):
+            status = e.response.status_code
+            return status == 429 or status >= 500
+    return False
+
+
+def _describe(exc):
+    root = list(_exception_chain(exc))[-1]
+    return f"{type(root).__name__}: {str(root)[:200]}"
+
+
+def _wait_for_rpc_recovery(coin, exc):
+    """Send one request every RPC_RECOVERY_PROBE_SECONDS until the scanner RPC answers again.
+
+    Probes with the block that failed (if known) so recovery means the failing request works,
+    not just that the node is reachable. Returns when the probe succeeds or hits a
+    non-connection error (the main loop then handles that as usual)."""
+    interval = config['RPC_RECOVERY_PROBE_SECONDS']
+    slot = getattr(exc, 'scanner_slot', None)
+    target = f"getBlock({slot})" if slot is not None else "getSlot"
+    logger.warning(f"Scanner RPC connection problem ({_describe(exc)}). "
+                   f"Scanner halted on current chunk; probing with 1 {target} request every {interval}s.")
+    started = time.time()
+    probes = 0
+    while True:
+        time.sleep(interval)
+        probes += 1
+        try:
+            if slot is not None:
+                coin.get_block_for_scan(slot)
+            else:
+                coin.get_scanner_slot()
+        except Exception as probe_exc:
+            if not _is_connection_error(probe_exc):
+                logger.warning(f"Recovery probe got a non-connection error ({_describe(probe_exc)}); "
+                               f"handing back to the main loop.")
+                return
+            if probes % 20 == 0:
+                logger.warning(f"Scanner RPC still unavailable after {time.time() - started:.0f}s "
+                               f"({probes} probes): {_describe(probe_exc)}")
+            continue
+        logger.warning(f"Scanner RPC recovered after {time.time() - started:.1f}s ({probes} probes); "
+                       f"resuming from the failed chunk.")
+        return
 
 
