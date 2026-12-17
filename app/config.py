@@ -64,6 +64,8 @@ config = {
     'COMPUTE_UNIT_PRICE':  int(os.environ.get('COMPUTE_UNIT_PRICE', '1000')),  # in micro-lamports
     'LAST_BLOCK_LOCKED': os.environ.get('LAST_BLOCK_LOCKED', 'TRUE'),
     'MIN_TRANSFER_THRESHOLD': Decimal(os.environ.get('MIN_TRANSFER_THRESHOLD', '0.002')), # in SOL
+    # Close the one-time token account when draining it and return its rent (SOL) to the fee-deposit account
+    'CLOSE_TOKEN_ACCOUNT_ON_DRAIN': _env('CLOSE_TOKEN_ACCOUNT_ON_DRAIN', 'true').lower() in ['true', '1', 't'],
     'MIN_TOKEN_TRANSFER_THRESHOLD': Decimal(os.environ.get('MIN_TOKEN_TRANSFER_THRESHOLD', '0.5')),
     'MAX_SOL_TRANSFERS_IN_TRANSACTION': int(os.environ.get('MAX_SOL_TRANSFERS_IN_TRANSACTION', 50)), # limit of transfers in one transaction (https://solana.com/uk/docs/core/transactions)
     'MAX_TOKEN_TRANSFERS_IN_TRANSACTION': int(os.environ.get('MAX_TOKEN_TRANSFERS_IN_TRANSACTION', 55)), 

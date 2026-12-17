@@ -19,6 +19,10 @@ from solders.system_program import TransferParams, transfer
 from spl.token.instructions import transfer as spl_token_transfer 
 from spl.token.instructions import transfer_checked as pyusd_token_transfer
 from spl.token.instructions import TransferParams as spl_token_TransferParams
+from spl.token.instructions import close_account, CloseAccountParams
+from solana.rpc.core import RPCException
+from solana.rpc.commitment import Confirmed
+from solana.rpc.types import TxOpts
 from solders.signature import Signature
 from solders.transaction import VersionedTransaction
 from solders.compute_budget import set_compute_unit_price, set_compute_unit_limit
@@ -237,6 +241,14 @@ class Coin (Crypto):
             confirmations =  int(self.get_slot() - slot)
             pre_token_balances =  transaction_json["meta"]["preTokenBalances"]
             post_token_balances =  transaction_json["meta"]["postTokenBalances"]
+            # A token account closed in this transaction (drain with CLOSE_TOKEN_ACCOUNT_ON_DRAIN) is only in
+            # preTokenBalances. Add it back with a 0 balance so the drain is still seen as internal.
+            post_indexes = [b["accountIndex"] for b in post_token_balances]
+            for pre_balance in pre_token_balances:
+                if pre_balance["accountIndex"] not in post_indexes and pre_balance.get("owner") in list_accounts:
+                    closed_balance = copy.deepcopy(pre_balance)
+                    closed_balance["uiTokenAmount"]["amount"] = "0"
+                    post_token_balances = post_token_balances + [closed_balance]
             # Internal transaction case (from one-time account to the fee-deposit account)
             if ((len(post_token_balances) == 2)
                 and
@@ -400,12 +412,12 @@ class Coin (Crypto):
             ui_amount = Decimal(Decimal(amount) / 10 ** decimals_number) 
         return ui_amount
     
-    def get_account_token_balance_priority(self, owner_address) -> Decimal:
+    def get_account_token_balance_priority(self, owner_address, commitment=None) -> Decimal:
         """Return obj token balance by owner public address in UI form (e.g. 0.342 USDC) from priority fullnode"""
         owner_pub_key = Pubkey.from_string(owner_address)
         token_mint_key = Pubkey.from_string(get_token_address(self.symbol))
         account_opts = TokenAccountOpts(mint=token_mint_key)
-        result_array = self.priority_client.get_token_accounts_by_owner_json_parsed(owner_pub_key, account_opts).value
+        result_array = self.priority_client.get_token_accounts_by_owner_json_parsed(owner_pub_key, account_opts, commitment).value
         if len(result_array) == 0:
             ui_amount = Decimal(0)
         else:
@@ -641,7 +653,9 @@ class Coin (Crypto):
             return drain_results
         else:
             # Token drain
-            ui_amount = self.get_account_token_balance_priority(account)
+            # Read at "confirmed" (~0.5s old) rather than the client default "finalized" (~13s old), so a
+            # deposit that lands just before the drain is included and the token account can be closed.
+            ui_amount = self.get_account_token_balance_priority(account, Confirmed)
             if ui_amount < config['MIN_TOKEN_TRANSFER_THRESHOLD']:
                 logger.warning(f"Account amount {ui_amount} is below MIN_TOKEN_TRANSFER_THRESHOLD {config['MIN_TOKEN_TRANSFER_THRESHOLD']}, skip draining")
                 return False
@@ -690,18 +704,38 @@ class Coin (Crypto):
                 token_instructions.append(set_compute_unit_limit(config['COMPUTE_UNIT_LIMIT']))
             if config['COMPUTE_UNIT_PRICE'] > 0:
                 token_instructions.append(set_compute_unit_price(config['COMPUTE_UNIT_PRICE']))
-            
-            blockhash = self.get_latest_blockhash().blockhash
 
-            msg = MessageV0.try_compile(
-                payer=fee_payer.pubkey(),
-                instructions = token_instructions,
-                address_lookup_table_accounts = [],
-                recent_blockhash=blockhash,
-            )
-            tx = VersionedTransaction(msg, [owner_pair, fee_payer])
+            def send(instructions):
+                blockhash = self.get_latest_blockhash().blockhash
+                msg = MessageV0.try_compile(
+                    payer=fee_payer.pubkey(),
+                    instructions = instructions,
+                    address_lookup_table_accounts = [],
+                    recent_blockhash=blockhash,
+                )
+                tx = VersionedTransaction(msg, [owner_pair, fee_payer])
+                # Preflight against the same recent state the balance was read from
+                return self.priority_client.send_transaction(tx, opts=TxOpts(preflight_commitment=Confirmed)).to_json()
 
-            result = self.priority_client.send_transaction(tx).to_json()
+            if config['CLOSE_TOKEN_ACCOUNT_ON_DRAIN']:
+                # Close the now-empty one-time token account in the same transaction and return its
+                # rent to the fee-deposit account. The token program only closes an account whose
+                # balance is 0, and the transaction is atomic, so tokens can never be lost here.
+                close_instruction = close_account(CloseAccountParams(
+                                        program_id=self.token_program_id,
+                                        account=source_pub,
+                                        dest=fee_payer.pubkey(),
+                                        owner=owner_pair.pubkey(),
+                                    ))
+                try:
+                    result = send(token_instructions + [close_instruction])
+                except RPCException as e:
+                    # Rejected in preflight, so nothing was sent (e.g. a deposit landed after we read the
+                    # balance, or Token-2022 withheld fees). Never let closing block a sweep.
+                    logger.warning(f"Drain with token account close rejected ({e}), retrying without closing {source_pub}")
+                    result = send(token_instructions)
+            else:
+                result = send(token_instructions)
             result_json = json.loads(result)
             logger.warning(f"Result of transaction {result}")
             txid = str(result_json["result"])
