@@ -64,6 +64,16 @@ config = {
     'COMPUTE_UNIT_PRICE':  int(os.environ.get('COMPUTE_UNIT_PRICE', '1000')),  # in micro-lamports
     'LAST_BLOCK_LOCKED': os.environ.get('LAST_BLOCK_LOCKED', 'TRUE'),
     'MIN_TRANSFER_THRESHOLD': Decimal(os.environ.get('MIN_TRANSFER_THRESHOLD', '0.002')), # in SOL
+    # Hourly balance check (refresh_balances): accounts per getMultipleAccounts call (max 100), RPC calls per second,
+    # and how many sweeps one run may queue (spaced SWEEP_SPACING_SECONDS apart; the rest wait for the next run)
+    'REFRESH_BATCH_SIZE': min(int(_env('REFRESH_BATCH_SIZE', '100')), 100),
+    'REFRESH_RPC_CALLS_PER_SECOND': float(_env('REFRESH_RPC_CALLS_PER_SECOND', '10')),
+    'SWEEPS_PER_RUN_LIMIT': int(_env('SWEEPS_PER_RUN_LIMIT', '500')),
+    'SWEEP_SPACING_SECONDS': float(_env('SWEEP_SPACING_SECONDS', '1')),
+    # Sweep token balances below MIN_TOKEN_TRANSFER_THRESHOLD and close empty token accounts, but only when the
+    # rent returned by closing the account is more than the transaction fee
+    'SWEEP_TOKEN_DUST': _env('SWEEP_TOKEN_DUST', 'true').lower() in ['true', '1', 't'],
+    'CLOSE_EMPTY_TOKEN_ACCOUNTS': _env('CLOSE_EMPTY_TOKEN_ACCOUNTS', 'true').lower() in ['true', '1', 't'],
     # Close the one-time token account when draining it and return its rent (SOL) to the fee-deposit account
     'CLOSE_TOKEN_ACCOUNT_ON_DRAIN': _env('CLOSE_TOKEN_ACCOUNT_ON_DRAIN', 'true').lower() in ['true', '1', 't'],
     'MIN_TOKEN_TRANSFER_THRESHOLD': Decimal(os.environ.get('MIN_TOKEN_TRANSFER_THRESHOLD', '0.5')),

@@ -20,6 +20,7 @@ from spl.token.instructions import transfer as spl_token_transfer
 from spl.token.instructions import transfer_checked as pyusd_token_transfer
 from spl.token.instructions import TransferParams as spl_token_TransferParams
 from spl.token.instructions import close_account, CloseAccountParams
+from spl.token.instructions import get_associated_token_address
 from solana.rpc.core import RPCException
 from solana.rpc.commitment import Confirmed
 from solana.rpc.types import TxOpts
@@ -48,6 +49,11 @@ def to_sol(amount) -> Decimal:
 def to_lamports(amount) -> int:
     """Return amount of SOL in lamports"""
     return int(Decimal(amount) * 1_000_000_000)
+
+
+def token_program_for(symbol):
+    """Token program that owns the token accounts of symbol (PYUSD is a Token-2022 token)"""
+    return TOKEN_2022_PROGRAM_ID if symbol == "SOLANA-PYUSD" else TOKEN_PROGRAM_ID
 
 
 def get_all_accounts():
@@ -154,6 +160,15 @@ class Coin (Crypto):
 
     def get_multiple_accounts(self, pubkeys, commitment=None, encoding='base64', data_slice=None):
         return self.priority_client.get_multiple_accounts(pubkeys, commitment, encoding, data_slice).value
+
+    def get_multiple_accounts_parsed(self, pubkeys) -> list:
+        """Up to 100 accounts in one call, as dicts (None for accounts that do not exist)"""
+        accounts = self.priority_client.get_multiple_accounts_json_parsed(pubkeys, Confirmed).value
+        return [None if a is None else json.loads(a.to_json()) for a in accounts]
+
+    def get_token_tx_fee_lamports(self) -> int:
+        """Fee of a token drain/close transaction: 2 signatures (one-time account + fee-deposit) + priority fee"""
+        return 2 * config['BASE_TX_FEE'] + int(config['COMPUTE_UNIT_LIMIT'] * config['COMPUTE_UNIT_PRICE'] / 1_000_000)
 
     def get_rent_amount(self) -> Decimal: 
         """Return min amount of rent to create an ATA in SOL"""
@@ -611,7 +626,7 @@ class Coin (Crypto):
                         })
             return payout_results
 
-    def drain_account(self, account, destination) -> list:
+    def drain_account(self, account, destination, allow_dust=False) -> list:
         """Send all available crypto from account to destination"""
         drain_results = []
         if self.symbol == "SOL":
@@ -656,7 +671,12 @@ class Coin (Crypto):
             # Read at "confirmed" (~0.5s old) rather than the client default "finalized" (~13s old), so a
             # deposit that lands just before the drain is included and the token account can be closed.
             ui_amount = self.get_account_token_balance_priority(account, Confirmed)
-            if ui_amount < config['MIN_TOKEN_TRANSFER_THRESHOLD']:
+            if allow_dust:
+                # Dust sweep is only worth it because closing the account returns its rent
+                if ui_amount <= 0 or not config['CLOSE_TOKEN_ACCOUNT_ON_DRAIN']:
+                    logger.warning(f"Nothing to sweep as dust on {account} ({ui_amount}), skip draining")
+                    return False
+            elif ui_amount < config['MIN_TOKEN_TRANSFER_THRESHOLD']:
                 logger.warning(f"Account amount {ui_amount} is below MIN_TOKEN_TRANSFER_THRESHOLD {config['MIN_TOKEN_TRANSFER_THRESHOLD']}, skip draining")
                 return False
             coin_amount = self.get_account_coin_balance_priority(self.get_fee_deposit_account_address())
@@ -732,6 +752,10 @@ class Coin (Crypto):
                 except RPCException as e:
                     # Rejected in preflight, so nothing was sent (e.g. a deposit landed after we read the
                     # balance, or Token-2022 withheld fees). Never let closing block a sweep.
+                    if allow_dust:
+                        # A dust sweep only pays off through the close; the next run will try again
+                        logger.warning(f"Dust drain with token account close rejected ({e}), skip {source_pub}")
+                        return False
                     logger.warning(f"Drain with token account close rejected ({e}), retrying without closing {source_pub}")
                     result = send(token_instructions)
             else:
@@ -747,6 +771,40 @@ class Coin (Crypto):
                 })
             return drain_results
    
+    def close_token_account(self, owner_address) -> list:
+        """Close owner_address's empty token account for self.symbol and return its rent to the fee-deposit account.
+
+        The token program refuses to close an account that still holds tokens, so this can never burn funds.
+        """
+        owner_pair = Keypair.from_seed(self.get_secret_from_address(owner_address)[:32])
+        fee_payer = Keypair.from_seed(self.get_secret_from_address(self.get_fee_deposit_account_address())[:32])
+        token_account = get_associated_token_address(owner_pair.pubkey(), Pubkey.from_string(get_token_address(self.symbol)), self.token_program_id)
+        instructions = [close_account(CloseAccountParams(
+                            program_id=self.token_program_id,
+                            account=token_account,
+                            dest=fee_payer.pubkey(),
+                            owner=owner_pair.pubkey(),
+                        ))]
+        if config['COMPUTE_UNIT_LIMIT'] > 0:
+            instructions.append(set_compute_unit_limit(config['COMPUTE_UNIT_LIMIT']))
+        if config['COMPUTE_UNIT_PRICE'] > 0:
+            instructions.append(set_compute_unit_price(config['COMPUTE_UNIT_PRICE']))
+        msg = MessageV0.try_compile(
+            payer=fee_payer.pubkey(),
+            instructions=instructions,
+            address_lookup_table_accounts=[],
+            recent_blockhash=self.get_latest_blockhash().blockhash,
+        )
+        tx = VersionedTransaction(msg, [owner_pair, fee_payer])
+        try:
+            result = self.priority_client.send_transaction(tx, opts=TxOpts(preflight_commitment=Confirmed)).to_json()
+        except RPCException as e:
+            logger.warning(f"Closing empty token account {token_account} of {owner_address} rejected ({e}), skip")
+            return False
+        txid = str(json.loads(result)["result"])
+        logger.warning(f"Closed empty {self.symbol} token account {token_account} of {owner_address}: {txid}")
+        return [{"account": str(token_account), "status": "success", "txids": [txid]}]
+
     def get_secret_from_address(self, address) -> list:
         """Return a secret of address"""
         tries = 3
