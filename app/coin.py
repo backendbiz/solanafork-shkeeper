@@ -398,12 +398,12 @@ class Coin (Crypto):
         decimals = int(info['data']['parsed']['info']['decimals'])
         return decimals
 
-    def get_token_account_by_owner(self, owner_address) -> str:
+    def get_token_account_by_owner(self, owner_address, commitment=None) -> str:
         """Return token obj one-time address (ATA) by owner public one-time address """
         owner_pub_key = Pubkey.from_string(owner_address)
         token_mint_key = Pubkey.from_string(get_token_address(self.symbol))
         account_opts = TokenAccountOpts(mint=token_mint_key)
-        result_array = self.priority_client.get_token_accounts_by_owner_json_parsed(owner_pub_key, account_opts).value
+        result_array = self.priority_client.get_token_accounts_by_owner_json_parsed(owner_pub_key, account_opts, commitment).value
         if len(result_array) == 0:
             account_token_address = ''
         else:
@@ -694,7 +694,8 @@ class Coin (Crypto):
                 new_dest_address = str(token_inst.create_associated_token_account(owner_key))
             else:
                 new_dest_address = associated_token_account
-            source_pub = Pubkey.from_string(self.get_token_account_by_owner(account))
+            # Same commitment as the balance read above, so a just-created token account is found too
+            source_pub = Pubkey.from_string(self.get_token_account_by_owner(account, Confirmed))
             dest_pub = Pubkey.from_string(new_dest_address)
             owner_pair = Keypair.from_seed(self.get_secret_from_address(account)[:32])
             token_pub_key = Pubkey.from_string(get_token_address(self.symbol))

@@ -1,6 +1,5 @@
 import decimal
 import time
-import copy
 import requests
 
 from celery.utils.log import get_task_logger
@@ -62,7 +61,11 @@ def refresh_balances(self):
     started = time.time()
     try:
         inst = Coin("SOL")
-        fee_deposit = inst.get_fee_deposit_account_address()
+        # Read-only lookup: unlike get_fee_deposit_account_address() this never creates the account
+        fee_row = Accounts.query.filter_by(type="fee_deposit").first()
+        fee_deposit = fee_row.address if fee_row else None
+        if not fee_deposit:
+            logger.warning("No fee-deposit account yet: updating balances only, no sweeps this run")
         tokens = list(config['TOKENS'][config["CURRENT_SOL_NETWORK"]].keys())
         mints = {t: Pubkey.from_string(config['TOKENS'][config["CURRENT_SOL_NETWORK"]][t]['token_address']) for t in tokens}
         token_fee = inst.get_token_tx_fee_lamports()
@@ -133,7 +136,7 @@ def refresh_balances(self):
                     db.session.rollback()
                     logger.warning(f"Could not save balances of {wallet}: {e}")
 
-                if wallet == fee_deposit:
+                if not fee_deposit or wallet == fee_deposit:
                     continue
                 for t, tb in token_balances.items():
                     if tb is None:
